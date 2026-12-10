@@ -35,3 +35,6 @@ vortex-*.zip
 
 # Embedded-server build staging for the Android APK
 /android-server-pack/
+
+/vortex-debug.apk
+/vortex-release.apk
