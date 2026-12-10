@@ -1,0 +1,86 @@
+name: Build Android APK
+
+# Builds a debug APK of the Vortex dashboard (Capacitor wrapper around the
+# web client) and publishes it as a workflow artifact. Use the manual
+# "Create GitHub Release" input to also attach the APK to a Release.
+#
+# The APK contains only the UI: point it at your Vortex server by setting the
+# repository variable API_BASE_URL (Settings → Secrets and variables →
+# Actions → Variables), e.g. http://192.168.1.10:3001 for a LAN install.
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Attach the APK to a GitHub Release'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'client/**'
+      - '.github/workflows/android-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web client
+        env:
+          VITE_API_BASE_URL: ${{ vars.API_BASE_URL }}
+        run: npm run build -w client
+
+      - name: Add Capacitor Android platform
+        working-directory: client
+        run: |
+          npm install --no-save @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+          npx cap add android
+          npx cap sync android
+
+      - name: Use Vortex logo as the app icon
+        working-directory: client
+        continue-on-error: true
+        run: |
+          mkdir -p assets
+          cp ../desktop/assets/appicon_1024.png assets/icon.png
+          npx -y @capacitor/assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000' --splashBackgroundColor '#000000' --splashBackgroundColorDark '#000000' || true
+
+      - name: Allow cleartext (LAN Vortex servers over http)
+        run: |
+          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' client/android/app/src/main/AndroidManifest.xml
+
+      - name: Build debug APK
+        working-directory: client/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vortex-apk
+          path: client/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Attach APK to a GitHub Release
+        if: ${{ inputs.create_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-${{ github.run_number }}
+          name: Vortex Android APK (build ${{ github.run_number }})
+          files: client/android/app/build/outputs/apk/debug/app-debug.apk
