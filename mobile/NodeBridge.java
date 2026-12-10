@@ -27,7 +27,10 @@ import java.util.zip.ZipInputStream;
 public final class NodeBridge {
     private static final String TAG = "VortexNode";
     private static final String SERVER_ZIP = "server.zip";
-    private static final String SERVER_VERSION = "1";
+    // Bump when the bundled server or its native addon changes so existing
+    // installs re-extract server.zip instead of reusing the stale copy in
+    // the files dir ("2": Bionic better-sqlite3 + Capacitor CORS origins).
+    private static final String SERVER_VERSION = "2";
     private static volatile boolean started = false;
 
     static {

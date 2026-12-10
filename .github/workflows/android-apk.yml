@@ -108,6 +108,10 @@ jobs:
           cd android-server-pack
           zip -rq "$GITHUB_WORKSPACE/client/android/app/src/main/assets/server.zip" index.mjs preload.cjs package.json node_modules
           ls -lh "$GITHUB_WORKSPACE/client/android/app/src/main/assets/server.zip"
+          # Every shipped .so must be Android/Bionic AArch64 — a glibc build
+          # (e.g. a host-built better_sqlite3.node) loads nowhere on a phone.
+          python3 mobile/verify-android-libs.py \
+            "$GITHUB_WORKSPACE/client/android/app/src/main/jniLibs"
 
       - name: Inject Node bridge (JNI shim + Java launcher) and patch the app
         run: |

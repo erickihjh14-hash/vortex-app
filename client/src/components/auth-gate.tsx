@@ -563,7 +563,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const { data, isPending, isError, refetch } = useQuery<AuthStatus>({
     queryKey: ['auth-status'],
     queryFn: () => apiFetch('/api/auth/status'),
-    retry: false,
+    // The Android APK boots its embedded server in parallel with the WebView:
+    // unzip + Node startup take seconds, so the first fetch(es) fail with a
+    // network error. Retry those (no HTTP status) for ~60s instead of pinning
+    // the "server unreachable" screen forever; real HTTP errors fail fast.
+    retry: (failureCount, error) => {
+      if (typeof (error as ApiError)?.status === 'number') return false
+      return failureCount < 60
+    },
+    retryDelay: 1000,
     enabled: !oidcExchanging,
   })
 

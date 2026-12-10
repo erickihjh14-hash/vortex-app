@@ -60,6 +60,12 @@ const DEFAULT_DASHBOARD_ORIGINS = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
   'http://[::1]:5173',
+  // Capacitor Android serves the bundled dashboard from these origins
+  // (capacitor.config server.androidScheme defaults to https). Without them
+  // the WebView cannot read any API response and the app reports the
+  // embedded server unreachable even when it is listening.
+  'https://localhost',
+  'http://localhost',
 ];
 
 // SHA-256 of the inline theme/direction bootstrap in client/index.html, which
