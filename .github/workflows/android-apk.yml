@@ -143,6 +143,8 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/vortex-release.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$GITHUB_WORKSPACE/vortex-release.apk"
+          sha256sum "$GITHUB_WORKSPACE/vortex-release.apk"
           ls -lh "$GITHUB_WORKSPACE/vortex-release.apk"
 
       - name: Upload APK artifact
