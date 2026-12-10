@@ -1,12 +1,14 @@
 name: Build Android APK
 
-# Builds a debug APK of the Vortex dashboard (Capacitor wrapper around the
-# web client) and publishes it as a workflow artifact. Use the manual
-# "Create GitHub Release" input to also attach the APK to a Release.
+# Builds the DEFINITIVE Vortex APK: the Android app with the full Vortex
+# server embedded inside it (Node.js via nodejs-mobile libnode.so arm64 +
+# the bundled server with an Android-compiled better-sqlite3), not just the
+# web UI. On first launch the app extracts the server, starts it on
+# http://127.0.0.1:3001 and the Capacitor UI talks to that local server.
 #
-# The APK contains only the UI: point it at your Vortex server by setting the
-# repository variable API_BASE_URL (Settings → Secrets and variables →
-# Actions → Variables), e.g. http://192.168.1.10:3001 for a LAN install.
+# The release APK is signed with a fresh per-run keystore generated in CI, so
+# it installs and updates within the same build lineage only — regenerate and
+# redistribute if you ever switch keys.
 
 on:
   workflow_dispatch:
@@ -14,11 +16,13 @@ on:
       create_release:
         description: 'Attach the APK to a GitHub Release'
         type: boolean
-        default: false
+        default: true
   push:
     branches: [main]
     paths:
       - 'client/**'
+      - 'server/**'
+      - 'mobile/**'
       - '.github/workflows/android-apk.yml'
 
 jobs:
@@ -39,12 +43,17 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Install Android SDK + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;26.1.10909125'
+
       - name: Install dependencies
         run: npm ci
 
-      - name: Build web client
+      - name: Build web client (talks to the embedded local server)
         env:
-          VITE_API_BASE_URL: ${{ vars.API_BASE_URL }}
+          VITE_API_BASE_URL: http://127.0.0.1:3001
         run: npm run build -w client
 
       - name: Add Capacitor Android platform
@@ -54,6 +63,62 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Fetch embedded Node runtime (nodejs-mobile libnode, Node 18)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sL -o nodejs-mobile.zip https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip
+          mkdir -p "$RUNNER_TEMP/node-mobile"
+          unzip -q -o nodejs-mobile.zip -d "$RUNNER_TEMP/node-mobile"
+          mkdir -p "$GITHUB_WORKSPACE/client/android/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$GITHUB_WORKSPACE/client/android/app/src/main/cpp/node-headers"
+          cp "$RUNNER_TEMP/node-mobile/bin/arm64-v8a/libnode.so" "$GITHUB_WORKSPACE/client/android/app/src/main/jniLibs/arm64-v8a/"
+          cp -r "$RUNNER_TEMP/node-mobile/include/node/." "$GITHUB_WORKSPACE/client/android/app/src/main/cpp/node-headers/"
+          echo "NODE_MOBILE_DIR=$RUNNER_TEMP/node-mobile" >> "$GITHUB_ENV"
+
+      - name: Bundle the Vortex server for embedded Node
+        run: |
+          mkdir -p android-server-pack
+          npx esbuild server/src/index.ts --bundle --platform=node --format=esm --target=node18 \
+            --external:better-sqlite3 --external:sharp \
+            --banner:js='import {createRequire as __vortexCR} from "node:module"; const require=__vortexCR(import.meta.url);' \
+            --outfile=android-server-pack/index.mjs
+          cp mobile/preload.cjs android-server-pack/preload.cjs
+          printf '{"type":"module"}\n' > android-server-pack/package.json
+
+      - name: Cross-compile better-sqlite3 for Android arm64 (Node 18 ABI)
+        working-directory: android-server-pack
+        env:
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
+          npm install --ignore-scripts --no-save better-sqlite3@11.10.0 bindings@1.5.0 file-uri-to-path@1.0.0
+          cd node_modules/better-sqlite3
+          npx node-gyp rebuild --target=18.20.4 --arch=arm64 --platform=android \
+            --nodedir="$NODE_MOBILE_DIR" --android-ndk-path="$ANDROID_NDK_ROOT"
+          ls -lh build/Release/
+
+      - name: Pack server assets + native addon into the app
+        run: |
+          set -e
+          mkdir -p client/android/app/src/main/assets
+          cp android-server-pack/node_modules/better-sqlite3/build/Release/better_sqlite3.node \
+             client/android/app/src/main/jniLibs/arm64-v8a/libvsq3.so
+          rm -f android-server-pack/node_modules/better-sqlite3/build/Release/better_sqlite3.node
+          rm -rf android-server-pack/node_modules/better-sqlite3/deps android-server-pack/node_modules/better-sqlite3/prebuilds
+          cd android-server-pack
+          zip -rq "$GITHUB_WORKSPACE/client/android/app/src/main/assets/server.zip" index.mjs preload.cjs package.json node_modules
+          ls -lh "$GITHUB_WORKSPACE/client/android/app/src/main/assets/server.zip"
+
+      - name: Inject Node bridge (JNI shim + Java launcher) and patch the app
+        run: |
+          set -e
+          CPP=client/android/app/src/main/cpp
+          cp mobile/native-lib.cpp mobile/CMakeLists.txt "$CPP/"
+          cp mobile/NodeBridge.java client/android/app/src/main/java/com/vortex/app/NodeBridge.java
+          python3 mobile/patch-android.py client/android
+          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' \
+            client/android/app/src/main/AndroidManifest.xml
+
       - name: Use Vortex logo as the app icon
         working-directory: client
         continue-on-error: true
@@ -62,21 +127,29 @@ jobs:
           cp ../desktop/assets/appicon_1024.png assets/icon.png
           npx -y @capacitor/assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000' --splashBackgroundColor '#000000' --splashBackgroundColorDark '#000000' || true
 
-      - name: Allow cleartext (LAN Vortex servers over http)
+      - name: Generate release signing keystore (per-run)
         run: |
-          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' client/android/app/src/main/AndroidManifest.xml
+          keytool -genkeypair -keystore "$RUNNER_TEMP/vortex.keystore" -alias vortex \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass vortexandroid -keypass vortexandroid \
+            -dname "CN=Vortex, O=Vortex, C=US"
+          echo "VORTEX_KEYSTORE=$RUNNER_TEMP/vortex.keystore" >> "$GITHUB_ENV"
+          echo "VORTEX_KEYSTORE_PASSWORD=vortexandroid" >> "$GITHUB_ENV"
+          echo "VORTEX_KEY_PASSWORD=vortexandroid" >> "$GITHUB_ENV"
 
-      - name: Build debug APK
+      - name: Build signed release APK
         working-directory: client/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/vortex-release.apk"
+          ls -lh "$GITHUB_WORKSPACE/vortex-release.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: vortex-apk
-          path: client/android/app/build/outputs/apk/debug/app-debug.apk
+          path: vortex-release.apk
           retention-days: 30
 
       - name: Attach APK to a GitHub Release
@@ -84,5 +157,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-${{ github.run_number }}
-          name: Vortex Android APK (build ${{ github.run_number }})
-          files: client/android/app/build/outputs/apk/debug/app-debug.apk
+          name: Vortex Android APK (definitive, embedded server, build ${{ github.run_number }})
+          files: vortex-release.apk

@@ -44,7 +44,17 @@ function betterSqliteFactory(resolvedPath: string): Db {
 }
 
 export function defaultDbFactory(platform: NodeJS.Platform = process.platform): DbFactory {
-  return platform === 'android' ? nodeSqliteFactory : betterSqliteFactory;
+  if (platform !== 'android') return betterSqliteFactory;
+  // Android: prefer the built-in node:sqlite (Node ≥22.13, e.g. Termux). The
+  // embedded Node 18 runtime in the Vortex APK (nodejs-mobile) has no
+  // node:sqlite, but ships a better-sqlite3 build cross-compiled for
+  // Android arm64 — fall back to it when the built-in is unavailable.
+  try {
+    runtimeRequire('node:sqlite');
+    return nodeSqliteFactory;
+  } catch {
+    return betterSqliteFactory;
+  }
 }
 
 export function connectDb(

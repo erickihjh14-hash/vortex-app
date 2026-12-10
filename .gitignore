@@ -32,3 +32,6 @@ monetization/
 # Packaged release zips / locally generated Android platform (CI regenerates it)
 vortex-*.zip
 /client/android/
+
+# Embedded-server build staging for the Android APK
+/android-server-pack/
