@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { z } from 'zod';
 import type { Db } from '../db/types.js';
-import { getDb, getSetting } from '../db/index.js';
+import { getDb } from '../db/index.js';
 import { encrypt } from '../lib/crypto.js';
 import { resolveProvider } from '../providers/index.js';
 import { setCustomWeights, setRoutingStrategy, setKeySelectionStrategy } from './router.js';
@@ -9,12 +9,6 @@ import { ensureModelInProfiles } from './profile-models.js';
 import { customModelSeed } from './custom-model-seed.js';
 import { createUser, userCount } from './auth.js';
 import { setDeclarativeOidcConfig } from './oidc.js';
-import {
-  SETTING_LICENSE_KEY,
-  storeActivatedLicense,
-  syncCatalog,
-  validateLicenseKey,
-} from './catalog-sync.js';
 import { endpointRefMatches, endpointScopeForBaseUrl } from '../lib/endpoint-scope.js';
 import {
   clearCatalogModelTombstone,
@@ -154,7 +148,7 @@ export interface DeclarativeConfigResult {
   admin: boolean;
   /** True when an `oidc` block configured OIDC dashboard sign-in. */
   oidc?: boolean;
-  /** True when a `license` entry was handed to background activation. */
+  /** @deprecated siempre false: no hay pagos ni licencias en este build. */
   license: boolean;
   keys: number;
   customModels: number;
@@ -619,44 +613,12 @@ export function applyDeclarativeConfig(input: unknown, source = 'inline'): Decla
     result.oidc = true;
   }
 
-  // License activation needs the license service — network I/O has no place in
-  // the synchronous DB apply. It runs detached so a slow or unreachable
-  // service never delays boot; a failure logs a warning and leaves settings
-  // untouched, the same contract as the dashboard's POST /api/premium/key.
+  // Payments/subscriptions removed: a legacy `license` entry is accepted
+  // for config compatibility but ignored — no key is sent or stored.
   if (parsed.data.license) {
-    result.license = true;
-    void activateConfiguredLicense(parsed.data.license);
+    warn('license entry ignored: paid tiers are not supported in this build');
   }
   return result;
-}
-
-/**
- * Activate a Premium license key from declarative config. Idempotent across
- * boots: a stored key identical to the configured one short-circuits before
- * any network call, while a different key re-activates (rotation). Exported
- * for tests.
- */
-export async function activateConfiguredLicense(key: string): Promise<void> {
-  const trimmed = key.trim();
-  try {
-    if (getSetting(SETTING_LICENSE_KEY) === trimmed) return;
-    const result = await validateLicenseKey(trimmed);
-    if (result === null) {
-      console.warn('[config] license: could not reach the license service — key left unconfigured');
-      return;
-    }
-    if (!result.valid) {
-      console.warn(`[config] license: key rejected (${result.reason ?? 'invalid'}) — left unconfigured`);
-      return;
-    }
-    await storeActivatedLicense(trimmed, result);
-    // Live-tier sync kicks off right away so the upgrade is visible within
-    // seconds; its own catch-all logs failures.
-    void syncCatalog(true);
-    console.log('[config] license activated — live catalog sync started');
-  } catch (err) {
-    console.warn(`[config] license activation failed: ${err instanceof Error ? err.message : err}`);
-  }
 }
 
 export function applyDeclarativeConfigFromEnv(): DeclarativeConfigResult {
@@ -668,7 +630,7 @@ export function applyDeclarativeConfigFromEnv(): DeclarativeConfigResult {
   console.log(
     `[config] applied ${loaded.source}: ${result.keys} keys, ${result.customModels} custom models, ` +
       `${result.models} model edits, ${result.fallback} fallback rows${result.routing ? ', routing' : ''}` +
-      `${result.admin ? ', admin account created' : ''}${result.license ? ', license activation started' : ''}` +
+      `${result.admin ? ', admin account created' : ''}` +
       `${result.warnings.length > 0 ? `, ${result.warnings.length} entries skipped` : ''}`,
   );
   return result;

@@ -65,8 +65,6 @@ const FAILED_SYNC_RETRY_MS = [15, 30, 60, 120, 240].map((m) => m * 60 * 1000);
 const FETCH_TIMEOUT_MS = 20 * 1000;
 
 // settings table keys
-export const SETTING_LICENSE_KEY = 'premium_license_key';
-export const SETTING_LICENSE_STATUS = 'premium_license_status'; // JSON LicenseStatus
 const SETTING_APPLIED_VERSION = 'catalog_applied_version';
 const SETTING_APPLIED_TIER = 'catalog_applied_tier';
 const SETTING_APPLIED_JSON = 'catalog_applied_json';
@@ -126,16 +124,6 @@ export async function catalogFetch(input: string | URL, init?: RequestInit): Pro
 function catalogPublicKey(): crypto.KeyObject {
   const pem = process.env.CATALOG_PUBKEY ? process.env.CATALOG_PUBKEY.replace(/\\n/g, '\n') : PINNED_CATALOG_PUBKEY;
   return crypto.createPublicKey({ key: pem, format: 'pem' });
-}
-
-export interface LicenseStatus {
-  valid: boolean;
-  plan: 'annual' | 'lifetime' | null;
-  status: string | null;
-  expiresAt: string | null;
-  cancelAtPeriodEnd?: boolean;
-  reason?: string;
-  checkedAtMs: number;
 }
 
 interface CatalogQuirk {
@@ -1246,89 +1234,6 @@ export async function syncCatalog(force = false): Promise<SyncResult> {
   }
 }
 
-/** Raw response from the catalog service's license activation endpoint. */
-export interface LicenseActivation {
-  valid: boolean;
-  plan: string | null;
-  status: string | null;
-  expiresAt: string | null;
-  reason?: string;
-}
-
-/**
- * Validate a key with the license service. Returns null when the service is
- * unreachable — distinguishable from a rejected key, so a transient outage can
- * be warned about instead of reported as a bad key. Shared by the dashboard's
- * POST /api/premium/key and declarative `license` config.
- */
-export async function validateLicenseKey(key: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<LicenseActivation | null> {
-  try {
-    const res = await catalogFetch(`${catalogBaseUrl()}/v1/license/activate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return (await res.json()) as LicenseActivation;
-  } catch (err) {
-    console.warn(`[catalog-sync] license activation unreachable: ${describeFetchError(err)}`);
-    return null;
-  }
-}
-
-/**
- * Store a key the license service just accepted. The activation answer is
- * cached as the license status first, so the Premium page shows the plan
- * even when the follow-up check cannot reach the service (it then only
- * refreshes the cache). Without this the page said "Inactive" for a paid key.
- */
-export async function storeActivatedLicense(key: string, activation: LicenseActivation): Promise<LicenseStatus | null> {
-  setSetting(SETTING_LICENSE_KEY, key);
-  const plan = activation.plan === 'annual' || activation.plan === 'lifetime' ? activation.plan : null;
-  const seeded: LicenseStatus = {
-    valid: activation.valid,
-    plan,
-    status: activation.status ?? null,
-    expiresAt: activation.expiresAt ?? null,
-    ...(activation.reason ? { reason: activation.reason } : {}),
-    checkedAtMs: Date.now(),
-  };
-  setSetting(SETTING_LICENSE_STATUS, JSON.stringify(seeded));
-  return refreshLicenseStatus();
-}
-
-/** Revalidate the stored license against the catalog service and cache the result. */
-export async function refreshLicenseStatus(): Promise<LicenseStatus | null> {
-  const key = getSetting(SETTING_LICENSE_KEY);
-  if (!key) return null;
-  try {
-    const res = await catalogFetch(`${catalogBaseUrl()}/v1/license/check`, {
-      headers: { Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (!res.ok && res.status !== 401) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as Omit<LicenseStatus, 'checkedAtMs'>;
-    const status: LicenseStatus = { ...body, checkedAtMs: Date.now() };
-    setSetting(SETTING_LICENSE_STATUS, JSON.stringify(status));
-    return status;
-  } catch (err) {
-    // Offline or service down: keep the cached status. Entitlement is enforced
-    // server-side at /v1/latest anyway — this cache is informational UI state.
-    console.warn(`[catalog-sync] license check unreachable: ${err instanceof Error ? err.message : err}`);
-    return getCachedLicenseStatus();
-  }
-}
-
-export function getCachedLicenseStatus(): LicenseStatus | null {
-  const raw = getSetting(SETTING_LICENSE_STATUS);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as LicenseStatus;
-  } catch {
-    return null;
-  }
-}
-
 export interface CatalogSyncState {
   baseUrl: string;
   appliedVersion: string | null;
@@ -1398,7 +1303,6 @@ export function startCatalogSync(scheduler: Scheduler): void {
   const run = async () => {
     cancelRetryTimer?.();
     cancelRetryTimer = null;
-    void refreshLicenseStatus();
     const result = await syncCatalog();
     if (result.ok) {
       failures = 0;
